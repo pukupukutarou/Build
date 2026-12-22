@@ -1,0 +1,72 @@
+name: Build LichtFeld Studio (Win11 x64 CUDA)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 355
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+    steps:
+      - name: Checkout latest LichtFeld Studio
+        uses: actions/checkout@v7
+        with:
+          repository: MrNeRF/LichtFeld-Studio
+          path: src
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Restore vcpkg cache
+        uses: actions/cache/restore@v6
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ github.run_id }}
+          restore-keys: vcpkg-
+
+      - name: Install CUDA 12.8
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_571.96_windows.exe -OutFile cuda.exe
+          Start-Process .\cuda.exe -ArgumentList "-y -s -accepteula -toolkit -override -noDisplayDriver" -Wait
+          Remove-Item cuda.exe
+          $cuda = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
+          "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
+          "CUDA_PATH_V12_8=$cuda" >> $env:GITHUB_ENV
+          "$cuda\bin" >> $env:GITHUB_PATH
+
+      - name: Setup vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache, vcpkg-downloads | Out-Null
+          Copy-Item src\.github\vcpkg-downloads\*.patch vcpkg-downloads -Force
+          git clone https://github.com/microsoft/vcpkg.git
+          .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+
+      - name: Configure and build
+        timeout-minutes: 320
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          set VCPKG_ROOT=%GITHUB_WORKSPACE%\vcpkg
+          set VCPKG_DOWNLOADS=%GITHUB_WORKSPACE%\vcpkg-downloads
+          cmake -S src -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_PORTABLE=ON -DBUILD_TESTS=OFF "-DCMAKE_TOOLCHAIN_FILE=%GITHUB_WORKSPACE%\vcpkg\scripts\buildsystems\vcpkg.cmake" "-DVCPKG_OVERLAY_TRIPLETS=%GITHUB_WORKSPACE%\src\cmake\triplets\release-only" -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_HOST_TRIPLET=x64-windows -DVCPKG_INSTALL_OPTIONS=--clean-after-build
+          if errorlevel 1 exit /b 1
+          cmake --build b -j %NUMBER_OF_PROCESSORS%
+          if errorlevel 1 exit /b 1
+          cmake --install b --prefix dist
+
+      - name: Save vcpkg cache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ github.run_id }}
+
+      - name: Upload build
+        uses: actions/upload-artifact@v7
+        with:
+          name: LichtFeld-Studio-win64-cuda
+          path: dist
+          if-no-files-found: error
